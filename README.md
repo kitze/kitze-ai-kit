@@ -1,7 +1,7 @@
 <!-- readme-sync:repo:start -->
 # kitze\-ai\-kit
 
-Curated multi\-provider AI model catalog, normalized intelligence/thinking options, and framework\-agnostic React streaming UI primitives for Vercel AI SDK & SSE chat\.
+Curated multi\-provider AI model catalog, normalized intelligence/thinking options, and framework\-agnostic React streaming UI primitives for Vercel AI SDK &amp; SSE chat\.
 <!-- readme-sync:repo:end -->
 
 <!-- readme-sync:header:start -->

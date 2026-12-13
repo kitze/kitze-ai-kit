@@ -39,9 +39,18 @@ const MAX_INPUT_SUMMARY_LENGTH = 120;
 
 const safeStringify = (value: unknown): string => {
   try {
-    return JSON.stringify(value, null, 2);
+    const serialized = JSON.stringify(value, null, 2);
+    if (serialized !== undefined) {
+      return serialized;
+    }
   } catch {
+    // Fall through to string conversion.
+  }
+
+  try {
     return String(value);
+  } catch {
+    return "[Unserializable value]";
   }
 };
 
@@ -105,10 +114,7 @@ export const toolOutputJson = (part: AnyToolUIPart): string | null => {
 export const toolErrorText = (part: AnyToolUIPart): string | null =>
   part.state === "output-error" ? part.errorText : null;
 
-/** One-line rendering of the arguments, for approval prompts and card headers. */
-export const summarizeToolInput = (part: AnyToolUIPart): string | null => {
-  const json = toolInputJson(part);
-
+const summarizeSerializedJson = (json: string | null): string | null => {
   if (json === null) {
     return null;
   }
@@ -121,6 +127,10 @@ export const summarizeToolInput = (part: AnyToolUIPart): string | null => {
 
   return `${collapsed.slice(0, MAX_INPUT_SUMMARY_LENGTH)}…`;
 };
+
+/** One-line rendering of the arguments, for approval prompts and card headers. */
+export const summarizeToolInput = (part: AnyToolUIPart): string | null =>
+  summarizeSerializedJson(toolInputJson(part));
 
 /** Open the body unprompted only while the call still needs the user's eyes. */
 export const shouldOpenToolBody = (part: AnyToolUIPart): boolean =>
@@ -144,12 +154,22 @@ export const toolResultToggleLabel = (
   return isOpen ? "Hide result" : "View result";
 };
 
+export interface BuildToolPartModelOptions {
+  /** Whether to serialize `part.output` immediately. Defaults to `true`. */
+  includeOutputJson?: boolean | undefined;
+}
+
 /**
  * Builds the complete view-model for a tool UI part so both `<ToolPart />` and
  * custom renderers share a single source of truth.
  */
-export const buildToolPartModel = (part: AnyToolUIPart): ToolPartModel => {
+export const buildToolPartModel = (
+  part: AnyToolUIPart,
+  options?: BuildToolPartModelOptions
+): ToolPartModel => {
   const toolName = getToolName(part);
+  const inputJson = toolInputJson(part);
+  const includeOutputJson = options?.includeOutputJson ?? true;
 
   return {
     approvalId: part.state === "approval-requested" ? part.approval.id : null,
@@ -157,11 +177,11 @@ export const buildToolPartModel = (part: AnyToolUIPart): ToolPartModel => {
     errorText: toolErrorText(part),
     getResultToggleLabel: (isOpen: boolean) =>
       toolResultToggleLabel(part, isOpen),
-    inputJson: toolInputJson(part),
-    inputSummary: summarizeToolInput(part),
+    inputJson,
+    inputSummary: summarizeSerializedJson(inputJson),
     isDestructive: isDestructiveTool(toolName),
     isReadOnly: isReadOnlyTool(toolName),
-    outputJson: toolOutputJson(part),
+    outputJson: includeOutputJson ? toolOutputJson(part) : null,
     shouldOpenBody: shouldOpenToolBody(part),
     state: describeToolState(part),
     toolCallId: part.toolCallId,

@@ -1,6 +1,6 @@
 {
   "name": "@kitze/ai-kit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Curated multi-provider AI model catalog, normalized intelligence/thinking options, and framework-agnostic React streaming UI primitives for Vercel AI SDK & SSE chat.",
   "type": "module",
   "license": "MIT",

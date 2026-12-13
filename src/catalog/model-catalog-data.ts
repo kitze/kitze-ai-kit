@@ -112,7 +112,7 @@ export const PROVIDER_MODEL_CATALOG: Partial<
     {
       group: "Flagship",
       id: "mistral-large-latest",
-      intelligenceLevels: ["standard", "medium", "high"],
+      intelligenceLevels: ["standard"],
       label: "Mistral Large",
     },
     {
@@ -179,13 +179,13 @@ export const PROVIDER_MODEL_CATALOG: Partial<
     {
       group: "Legacy",
       id: "gpt-4.1",
-      intelligenceLevels: ["standard", "medium", "high"],
+      intelligenceLevels: ["standard"],
       label: "GPT-4.1",
     },
     {
       group: "Legacy",
       id: "gpt-4o",
-      intelligenceLevels: ["standard", "medium", "high"],
+      intelligenceLevels: ["standard"],
       label: "GPT-4o",
     },
   ],

@@ -193,6 +193,30 @@ describe("tool payloads", () => {
 
     expect(toolInputJson(part)).toBe("[object Object]");
   });
+
+  it("always returns strings for symbol, function, undefined-toJSON, and null-prototype circular payloads", () => {
+    const nullProtoCircular = Object.create(null) as Record<string, unknown>;
+    nullProtoCircular.self = nullProtoCircular;
+
+    const cases: unknown[] = [
+      Symbol("secret"),
+      () => "fn",
+      { toJSON: () => undefined },
+      nullProtoCircular,
+    ];
+
+    for (const payload of cases) {
+      const part: AnyToolUIPart = {
+        input: payload,
+        state: "input-available",
+        toolCallId: "call-weird",
+        type: "tool-inspect",
+      };
+      const model = buildToolPartModel(part);
+      expect(typeof model.inputJson).toBe("string");
+      expect(typeof model.inputSummary).toBe("string");
+    }
+  });
 });
 
 describe("tool card affordances and buildToolPartModel", () => {

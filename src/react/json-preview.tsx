@@ -26,17 +26,32 @@ export const JsonPreview = ({
 }: JsonPreviewProps) => {
   const [hasCopied, setHasCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyGenRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    copyGenRef.current += 1;
+    setHasCopied(false);
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, [value]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copyGenRef.current += 1;
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
-    },
-    []
-  );
+    };
+  }, []);
 
   const copyValue = async () => {
+    const gen = ++copyGenRef.current;
     try {
       if (onCopy) {
         await onCopy(value);
@@ -46,7 +61,13 @@ export const JsonPreview = ({
       ) {
         await navigator.clipboard.writeText(value);
       } else {
-        setHasCopied(false);
+        if (mountedRef.current && copyGenRef.current === gen) {
+          setHasCopied(false);
+        }
+        return;
+      }
+
+      if (!mountedRef.current || copyGenRef.current !== gen) {
         return;
       }
 
@@ -55,11 +76,15 @@ export const JsonPreview = ({
         clearTimeout(timerRef.current);
       }
       timerRef.current = setTimeout(() => {
-        setHasCopied(false);
+        if (mountedRef.current && copyGenRef.current === gen) {
+          setHasCopied(false);
+        }
         timerRef.current = null;
       }, COPIED_RESET_MS);
     } catch {
-      setHasCopied(false);
+      if (mountedRef.current && copyGenRef.current === gen) {
+        setHasCopied(false);
+      }
     }
   };
 

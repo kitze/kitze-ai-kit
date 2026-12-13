@@ -173,4 +173,124 @@ describe("reduceUIMessageStream", () => {
       toolCallId: "call-del",
     });
   });
+
+  it("handles unknown SDK events, multiline data, CR framing, interleaved IDs, idempotent starts, preliminary outputs, preserved approval metadata, and interrupted tools", () => {
+    // 1. Multiline JSON data + CR-only framing + split CRLF across chunks
+    const multiline = parseSseChunk(
+      'data: {"type":"text-delta",\ndata: "id":"a","delta":"Hi"}\n\n'
+    );
+    expect(multiline.events).toEqual([{ delta: "Hi", id: "a", type: "text-delta" }]);
+
+    const crOnly = parseSseChunk(
+      'data: {"type":"text-delta","id":"a","delta":"1"}\r\rdata: {"type":"text-delta","id":"a","delta":"2"}\r'
+    );
+    expect(crOnly.events).toEqual([{ delta: "1", id: "a", type: "text-delta" }]);
+    const crNext = parseSseChunk(`${crOnly.remainder}\n\r\n`);
+    expect(crNext.events).toEqual([{ delta: "2", id: "a", type: "text-delta" }]);
+
+    // 2. Unsupported SDK events are ignored safely and reducer never returns undefined
+    expect(parseSseDataLine('data: {"type":"file","url":"https://a.test/x"}')).toBeNull();
+    let state = createInitialStreamState("m-int");
+    state = reduceUIMessageStream(state, { delta: "Hello ", id: "a", type: "text-delta" });
+    state = reduceUIMessageStream(state, {
+      type: "data-custom" as unknown as "start-step",
+    } as UIMessageStreamChunk);
+    expect(state).toBeDefined();
+
+    // 3. Interleaved text & reasoning streams by ID
+    state = reduceUIMessageStream(state, { id: "b", type: "text-start" });
+    state = reduceUIMessageStream(state, { id: "r1", type: "reasoning-start" });
+    state = reduceUIMessageStream(state, { delta: "world", id: "a", type: "text-delta" });
+    state = reduceUIMessageStream(state, { delta: "second", id: "b", type: "text-delta" });
+    state = reduceUIMessageStream(state, { delta: "thought", id: "r1", type: "reasoning-delta" });
+    state = reduceUIMessageStream(state, { id: "a", type: "text-end" });
+    expect(state.message.parts).toEqual([
+      { id: "a", state: "done", text: "Hello world", type: "text" },
+      { id: "b", state: "streaming", text: "second", type: "text" },
+      { id: "r1", state: "streaming", text: "thought", type: "reasoning" },
+    ]);
+
+    // 4. Idempotent tool-input-start, late title, approval metadata preservation, preliminary output
+    let toolState = createInitialStreamState("m-tool");
+    toolState = reduceUIMessageStream(toolState, {
+      toolCallId: "tc-1",
+      toolName: "delete_todo",
+      type: "tool-input-start",
+    });
+    toolState = reduceUIMessageStream(toolState, {
+      toolCallId: "tc-1",
+      toolName: "delete_todo",
+      type: "tool-input-start",
+    });
+    expect(toolState.message.parts).toHaveLength(1);
+
+    toolState = reduceUIMessageStream(toolState, {
+      input: { id: "1" },
+      title: "Delete old todo",
+      toolCallId: "tc-1",
+      toolName: "delete_todo",
+      type: "tool-input-available",
+    });
+    toolState = reduceUIMessageStream(toolState, {
+      approvalId: "ap-1",
+      requestReason: "Destructive action",
+      toolCallId: "tc-1",
+      type: "tool-approval-request",
+    });
+    toolState = reduceUIMessageStream(toolState, {
+      approvalId: "ap-1",
+      approved: true,
+      reason: "User confirmed",
+      toolCallId: "tc-1",
+      type: "tool-approval-response",
+    });
+    // Preliminary output keeps tool busy
+    toolState = reduceUIMessageStream(toolState, {
+      output: { progress: 50 },
+      preliminary: true,
+      toolCallId: "tc-1",
+      type: "tool-output-available",
+    });
+    expect(toolState.message.parts[0]).toMatchObject({ state: "approval-responded" });
+
+    // Final output preserves title + approval metadata (including requestReason & reason)
+    toolState = reduceUIMessageStream(toolState, {
+      output: { deleted: true },
+      toolCallId: "tc-1",
+      type: "tool-output-available",
+    });
+    expect(toolState.message.parts[0]).toMatchObject({
+      approval: {
+        approved: true,
+        id: "ap-1",
+        reason: "User confirmed",
+        requestReason: "Destructive action",
+      },
+      state: "output-available",
+      title: "Delete old todo",
+    });
+
+    // 5. Interrupted busy tools transition to output-error on error/abort, and finish preserves error status
+    let errState = createInitialStreamState("m-err");
+    errState = reduceUIMessageStream(errState, {
+      input: { q: "test" },
+      toolCallId: "tc-busy",
+      toolName: "search",
+      type: "tool-input-available",
+    });
+    errState = reduceUIMessageStream(errState, {
+      errorText: "Connection reset",
+      type: "error",
+    });
+    expect(errState.message.parts[0]).toMatchObject({
+      errorText: "Connection reset",
+      state: "output-error",
+    });
+    errState = reduceUIMessageStream(errState, {
+      finishReason: "error",
+      type: "finish",
+    });
+    expect(errState.status).toBe("error");
+    expect(errState.finishReason).toBe("error");
+  });
 });

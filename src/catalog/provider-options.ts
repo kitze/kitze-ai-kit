@@ -9,25 +9,25 @@ export const THINKING_BUDGETS: Readonly<Record<IntelligenceLevel, number>> = {
   standard: 0,
 };
 
-export interface AnthropicProviderOptions {
+export type AnthropicProviderOptions = {
   anthropic: {
     thinking: {
       budgetTokens: number;
       type: "enabled";
     };
   };
-}
+};
 
-export interface GoogleProviderOptions {
+export type GoogleProviderOptions = {
   google: {
     thinkingConfig: {
       includeThoughts: true;
       thinkingBudget: number;
     };
   };
-}
+};
 
-export interface OpenAiProviderOptions {
+export type OpenAiProviderOptions = {
   openai: {
     reasoningEffort: ReasoningEffortLevel;
     /**
@@ -36,7 +36,7 @@ export interface OpenAiProviderOptions {
      */
     reasoningSummary: "auto" | "concise" | "detailed";
   };
-}
+};
 
 export type IntelligenceProviderOptions =
   | AnthropicProviderOptions
@@ -104,7 +104,7 @@ export const resolveProviderOptions = (
         config?.thinkingBudgets?.[intelligence] ??
         THINKING_BUDGETS[intelligence];
 
-      if (!budget || budget <= 0) {
+      if (!Number.isSafeInteger(budget) || budget <= 0) {
         return undefined;
       }
 
@@ -124,7 +124,7 @@ export const resolveProviderOptions = (
         config?.thinkingBudgets?.[intelligence] ??
         THINKING_BUDGETS[intelligence];
 
-      if (!budget || budget <= 0) {
+      if (!Number.isSafeInteger(budget) || budget <= 0) {
         return undefined;
       }
 

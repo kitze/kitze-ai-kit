@@ -155,6 +155,32 @@ describe("<ToolPart />, <ApprovalPart />, and <ToolApprovalProvider />", () => {
     render(<ToolPart part={failed} />);
     expect(screen.getByRole("alert")).toHaveTextContent("Permission denied");
   });
+
+  it("defers output serialization while collapsed and avoids redundant serialization on rerender", async () => {
+    const user = userEvent.setup();
+    let outputSerializeCount = 0;
+    const part: AnyToolUIPart = {
+      input: { query: "test" },
+      output: {
+        toJSON() {
+          outputSerializeCount += 1;
+          return { rows: 100 };
+        },
+      },
+      state: "output-available",
+      toolCallId: "call-memo",
+      type: "tool-create_report",
+    };
+
+    const { rerender } = render(<ToolPart part={part} />);
+    expect(outputSerializeCount).toBe(0);
+
+    rerender(<ToolPart className="extra" part={part} />);
+    expect(outputSerializeCount).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: /Create report/i }));
+    expect(outputSerializeCount).toBe(1);
+  });
 });
 
 describe("<SourcePart />", () => {
@@ -208,6 +234,30 @@ describe("<JsonPreview />", () => {
 
     expect(onCopy).toHaveBeenCalledWith('{\n  "ok": true\n}');
     expect(screen.getByText("Copied")).toBeInTheDocument();
+  });
+
+  it("ignores stale async copy completion when value changes before promise resolves", async () => {
+    const user = userEvent.setup();
+    let resolveCopy!: () => void;
+    const onCopy = vi.fn(
+      () => new Promise<void>((resolve) => {
+        resolveCopy = resolve;
+      })
+    );
+
+    const { rerender } = render(
+      <JsonPreview label="Output" onCopy={onCopy} value="old-value" />
+    );
+
+    await user.click(screen.getByRole("button", { name: "Copy Output" }));
+    rerender(<JsonPreview label="Output" onCopy={onCopy} value="new-value" />);
+
+    await act(async () => {
+      resolveCopy();
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("Copied")).not.toBeInTheDocument();
   });
 });
 

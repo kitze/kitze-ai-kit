@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 
 import { ApprovalPart } from "./approval-part";
@@ -13,7 +13,7 @@ import {
   WrenchIcon,
 } from "./icons";
 import { JsonPreview } from "./json-preview";
-import { buildToolPartModel } from "./tool-part-model";
+import { buildToolPartModel, toolOutputJson } from "./tool-part-model";
 import type { AnyToolUIPart, ToolStateTone } from "./tool-part-model";
 
 export interface ToolPartProps {
@@ -70,8 +70,15 @@ export const ToolPart = ({
   // `null` means the user has not touched this card, so it keeps following the
   // tool's own state: open while the call runs or fails, closed once it settles.
   const [isOpen, setIsOpen] = useState<boolean | null>(defaultOpen ?? null);
-  const model = buildToolPartModel(part);
+  const model = useMemo(
+    () => buildToolPartModel(part, { includeOutputJson: false }),
+    [part]
+  );
   const isExpanded = isOpen ?? model.shouldOpenBody;
+  const outputJson = useMemo(
+    () => (isExpanded ? toolOutputJson(part) : null),
+    [isExpanded, part]
+  );
   const resultToggleLabel = model.getResultToggleLabel(isExpanded);
 
   const handleToggle = () => {
@@ -146,10 +153,10 @@ export const ToolPart = ({
           ) : (
             <JsonPreview label="Input" value={model.inputJson} />
           )}
-          {model.outputJson === null ? null : renderJson ? (
-            renderJson({ label: "Output", value: model.outputJson })
+          {outputJson === null ? null : renderJson ? (
+            renderJson({ label: "Output", value: outputJson })
           ) : (
-            <JsonPreview label="Output" value={model.outputJson} />
+            <JsonPreview label="Output" value={outputJson} />
           )}
         </div>
       ) : null}

@@ -32,6 +32,8 @@ export const useConversationAutoScroll = (
   const conversationRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const isFollowingRef = useRef(true);
+  const observerRef = useRef<ResizeObserver | null>(null);
+  const observedElementRef = useRef<HTMLDivElement | null>(null);
 
   const followBottom = useCallback(() => {
     const container = conversationRef.current;
@@ -60,28 +62,40 @@ export const useConversationAutoScroll = (
     }
 
     isFollowingRef.current =
-      container.scrollHeight - container.scrollTop - container.clientHeight <
-      followThresholdPx;
+      container.scrollHeight - container.scrollTop - container.clientHeight <=
+      Math.max(0, followThresholdPx);
   }, [followThresholdPx]);
 
-  useEffect(followBottom);
-
   useEffect(() => {
+    followBottom();
+
     if (typeof ResizeObserver === "undefined") {
       return;
     }
 
-    const content = contentRef.current;
-    const observer = new ResizeObserver(followBottom);
-
-    if (content !== null) {
-      observer.observe(content);
+    if (observerRef.current === null) {
+      observerRef.current = new ResizeObserver(followBottom);
     }
 
+    const nextContent = contentRef.current;
+    if (nextContent !== observedElementRef.current) {
+      if (observedElementRef.current !== null) {
+        observerRef.current.unobserve(observedElementRef.current);
+      }
+      if (nextContent !== null) {
+        observerRef.current.observe(nextContent);
+      }
+      observedElementRef.current = nextContent;
+    }
+  });
+
+  useEffect(() => {
     return () => {
-      observer.disconnect();
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+      observedElementRef.current = null;
     };
-  }, [followBottom]);
+  }, []);
 
   return { contentRef, conversationRef, handleScroll, scrollToBottom };
 };

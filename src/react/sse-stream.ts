@@ -67,6 +67,7 @@ export type UIMessageStreamChunk =
   | {
       dynamic?: boolean;
       output: unknown;
+      preliminary?: boolean;
       toolCallId: string;
       type: "tool-output-available";
     }
@@ -102,6 +103,63 @@ export const createInitialStreamState = (
   status: "submitted",
 });
 
+const SUPPORTED_CHUNK_TYPES = new Set<string>([
+  "start",
+  "start-step",
+  "finish-step",
+  "text-start",
+  "text-delta",
+  "text-end",
+  "reasoning-start",
+  "reasoning-delta",
+  "reasoning-end",
+  "tool-input-start",
+  "tool-input-delta",
+  "tool-input-available",
+  "tool-input-error",
+  "tool-approval-request",
+  "tool-approval-response",
+  "tool-output-available",
+  "tool-output-error",
+  "tool-output-denied",
+  "source-url",
+  "error",
+  "finish",
+  "abort",
+]);
+
+const parseSsePayload = (
+  payload: string
+): UIMessageStreamChunk | "[DONE]" | null => {
+  const trimmed = payload.trim();
+
+  if (trimmed.length === 0) {
+    return null;
+  }
+
+  if (trimmed === "[DONE]") {
+    return "[DONE]";
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "type" in parsed &&
+      typeof (parsed as { type: unknown }).type === "string" &&
+      SUPPORTED_CHUNK_TYPES.has((parsed as { type: string }).type)
+    ) {
+      return parsed as UIMessageStreamChunk;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+};
+
 /**
  * Parses a single SSE `data:` line from a Vercel AI SDK UIMessage stream or
  * `laravel-rust-ai-gateway` response.
@@ -115,32 +173,7 @@ export const parseSseDataLine = (
     return null;
   }
 
-  const payload = trimmed.slice("data:".length).trim();
-
-  if (payload.length === 0) {
-    return null;
-  }
-
-  if (payload === "[DONE]") {
-    return "[DONE]";
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(payload);
-
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "type" in parsed &&
-      typeof (parsed as { type: unknown }).type === "string"
-    ) {
-      return parsed as UIMessageStreamChunk;
-    }
-  } catch {
-    return null;
-  }
-
-  return null;
+  return parseSsePayload(trimmed.slice("data:".length));
 };
 
 export interface ParsedSseBatch {
@@ -150,25 +183,59 @@ export interface ParsedSseBatch {
 }
 
 /**
- * Incrementally parses a chunk of raw SSE text (across `\n\n` or `\r\n\r\n`
- * frame boundaries), returning parsed chunks plus any trailing partial frame to
- * prepend to the next network chunk.
+ * Incrementally parses a chunk of raw SSE text (across `\n\n`, `\r\n\r\n`, or
+ * `\r\r` frame boundaries), supporting multiline `data:` fields per SSE event
+ * and returning parsed chunks plus any trailing partial frame to prepend to
+ * the next network chunk.
  */
 export const parseSseChunk = (rawText: string): ParsedSseBatch => {
-  const normalized = rawText.replaceAll("\r\n", "\n");
+  // Hold back a single trailing CR so a CRLF split across network reads is
+  // never prematurely interpreted as a standalone CR.
+  let holdTrailingCr = "";
+  let working = rawText;
+  if (working.endsWith("\r") && !working.endsWith("\r\r")) {
+    holdTrailingCr = "\r";
+    working = working.slice(0, -1);
+  }
+
+  const normalized = working.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   const frames = normalized.split("\n\n");
-  const remainder = frames.pop() ?? "";
+  const remainder = (frames.pop() ?? "") + holdTrailingCr;
   const events: UIMessageStreamChunk[] = [];
   let done = false;
 
   for (const frame of frames) {
+    const dataLines: string[] = [];
     for (const line of frame.split("\n")) {
-      const parsed = parseSseDataLine(line);
+      if (line.startsWith("data:")) {
+        const afterColon = line.slice("data:".length);
+        dataLines.push(
+          afterColon.startsWith(" ") ? afterColon.slice(1) : afterColon
+        );
+      }
+    }
 
-      if (parsed === "[DONE]") {
-        done = true;
-      } else if (parsed !== null) {
-        events.push(parsed);
+    if (dataLines.length === 0) {
+      continue;
+    }
+
+    const joined = dataLines.join("\n");
+    const parsed = parseSsePayload(joined);
+
+    if (parsed === "[DONE]") {
+      done = true;
+    } else if (parsed !== null) {
+      events.push(parsed);
+    } else if (dataLines.length > 1) {
+      // Fallback: handle non-standard frames where multiple independent JSON
+      // events were placed on separate `data:` lines without a blank line.
+      for (const dl of dataLines) {
+        const single = parseSsePayload(dl);
+        if (single === "[DONE]") {
+          done = true;
+        } else if (single !== null) {
+          events.push(single);
+        }
       }
     }
   }
@@ -184,6 +251,34 @@ const settleOpenStreamParts = (parts: readonly MessagePart[]): MessagePart[] =>
 
     if (isReasoningUIPart(part) && part.state === "streaming") {
       return { ...part, state: "done" };
+    }
+
+    return part;
+  });
+
+const settleInterruptedParts = (
+  parts: readonly MessagePart[],
+  errorText: string
+): MessagePart[] =>
+  settleOpenStreamParts(parts).map((part) => {
+    if (!isToolUIPart(part)) {
+      return part;
+    }
+
+    if (
+      part.state === "input-streaming" ||
+      part.state === "input-available" ||
+      (part.state === "approval-responded" && part.approval.approved)
+    ) {
+      const approval =
+        part.state === "approval-responded" ? part.approval : undefined;
+      return {
+        ...stripToolStateProps(part),
+        ...(approval !== undefined ? { approval } : {}),
+        errorText,
+        input: part.input,
+        state: "output-error",
+      };
     }
 
     return part;
@@ -246,6 +341,48 @@ const stripToolStateProps = (
         type: part.type,
       };
 
+const getCompletedApproval = (part: AnyToolUIPart) => {
+  if (
+    part.state === "approval-responded" ||
+    part.state === "output-available" ||
+    part.state === "output-error" ||
+    part.state === "output-denied"
+  ) {
+    return part.approval;
+  }
+  return undefined;
+};
+
+const findLastOpenIndex = (
+  parts: readonly MessagePart[],
+  kind: "text" | "reasoning",
+  id: string
+): number => {
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const part = parts[i];
+    if (!part) {
+      continue;
+    }
+    if (
+      kind === "text" &&
+      isTextUIPart(part) &&
+      part.state === "streaming" &&
+      part.id === id
+    ) {
+      return i;
+    }
+    if (
+      kind === "reasoning" &&
+      isReasoningUIPart(part) &&
+      part.state === "streaming" &&
+      part.id === id
+    ) {
+      return i;
+    }
+  }
+  return -1;
+};
+
 /**
  * Pure reducer that applies a single Vercel AI SDK / `laravel-rust-ai-gateway`
  * SSE event onto a `UIMessageStreamState`, yielding an up-to-date `ChatUIMessage`
@@ -294,8 +431,28 @@ export const reduceUIMessageStream = (
     }
 
     case "text-start": {
+      if (chunk.id !== undefined) {
+        const existingIdx = findLastOpenIndex(parts, "text", chunk.id);
+        if (existingIdx !== -1) {
+          return { ...state, status: "streaming" };
+        }
+        const nextPart: TextUIPart = {
+          id: chunk.id,
+          state: "streaming",
+          text: "",
+          type: "text",
+        };
+        return {
+          ...state,
+          message: {
+            ...state.message,
+            parts: [...parts, nextPart],
+          },
+          status: "streaming",
+        };
+      }
+
       const nextPart: TextUIPart = {
-        ...(chunk.id !== undefined ? { id: chunk.id } : {}),
         state: "streaming",
         text: "",
         type: "text",
@@ -311,13 +468,40 @@ export const reduceUIMessageStream = (
     }
 
     case "text-delta": {
+      if (chunk.id !== undefined) {
+        const existingIdx = findLastOpenIndex(parts, "text", chunk.id);
+        if (existingIdx !== -1) {
+          const existing = parts[existingIdx] as TextUIPart;
+          parts[existingIdx] = {
+            ...existing,
+            text: existing.text + chunk.delta,
+          };
+          return {
+            ...state,
+            message: { ...state.message, parts },
+            status: "streaming",
+          };
+        }
+        parts.push({
+          id: chunk.id,
+          state: "streaming",
+          text: chunk.delta,
+          type: "text",
+        });
+        return {
+          ...state,
+          message: { ...state.message, parts },
+          status: "streaming",
+        };
+      }
+
       const last = parts.at(-1);
 
       if (
         last !== undefined &&
         isTextUIPart(last) &&
         last.state === "streaming" &&
-        (chunk.id === undefined || last.id === undefined || last.id === chunk.id)
+        last.id === undefined
       ) {
         parts[parts.length - 1] = {
           ...last,
@@ -326,7 +510,6 @@ export const reduceUIMessageStream = (
       } else {
         const settled = settleOpenStreamParts(parts);
         settled.push({
-          ...(chunk.id !== undefined ? { id: chunk.id } : {}),
           state: "streaming",
           text: chunk.delta,
           type: "text",
@@ -363,8 +546,28 @@ export const reduceUIMessageStream = (
     }
 
     case "reasoning-start": {
+      if (chunk.id !== undefined) {
+        const existingIdx = findLastOpenIndex(parts, "reasoning", chunk.id);
+        if (existingIdx !== -1) {
+          return { ...state, status: "streaming" };
+        }
+        const nextPart: ReasoningUIPart = {
+          id: chunk.id,
+          state: "streaming",
+          text: "",
+          type: "reasoning",
+        };
+        return {
+          ...state,
+          message: {
+            ...state.message,
+            parts: [...parts, nextPart],
+          },
+          status: "streaming",
+        };
+      }
+
       const nextPart: ReasoningUIPart = {
-        ...(chunk.id !== undefined ? { id: chunk.id } : {}),
         state: "streaming",
         text: "",
         type: "reasoning",
@@ -380,13 +583,40 @@ export const reduceUIMessageStream = (
     }
 
     case "reasoning-delta": {
+      if (chunk.id !== undefined) {
+        const existingIdx = findLastOpenIndex(parts, "reasoning", chunk.id);
+        if (existingIdx !== -1) {
+          const existing = parts[existingIdx] as ReasoningUIPart;
+          parts[existingIdx] = {
+            ...existing,
+            text: existing.text + chunk.delta,
+          };
+          return {
+            ...state,
+            message: { ...state.message, parts },
+            status: "streaming",
+          };
+        }
+        parts.push({
+          id: chunk.id,
+          state: "streaming",
+          text: chunk.delta,
+          type: "reasoning",
+        });
+        return {
+          ...state,
+          message: { ...state.message, parts },
+          status: "streaming",
+        };
+      }
+
       const last = parts.at(-1);
 
       if (
         last !== undefined &&
         isReasoningUIPart(last) &&
         last.state === "streaming" &&
-        (chunk.id === undefined || last.id === undefined || last.id === chunk.id)
+        last.id === undefined
       ) {
         parts[parts.length - 1] = {
           ...last,
@@ -395,7 +625,6 @@ export const reduceUIMessageStream = (
       } else {
         const settled = settleOpenStreamParts(parts);
         settled.push({
-          ...(chunk.id !== undefined ? { id: chunk.id } : {}),
           state: "streaming",
           text: chunk.delta,
           type: "reasoning",
@@ -433,6 +662,22 @@ export const reduceUIMessageStream = (
 
     case "tool-input-start": {
       const settled = settleOpenStreamParts(parts);
+      const existing = updateToolPart(
+        settled,
+        (part) => part.toolCallId === chunk.toolCallId,
+        (part) =>
+          chunk.title !== undefined && part.title === undefined
+            ? { ...part, title: chunk.title }
+            : part
+      );
+      if (existing.found) {
+        return {
+          ...state,
+          message: { ...state.message, parts: existing.parts },
+          status: "streaming",
+        };
+      }
+
       const toolPart: AnyToolUIPart = {
         ...makeToolBase(
           chunk.toolCallId,
@@ -478,6 +723,7 @@ export const reduceUIMessageStream = (
         (part) => part.toolCallId === chunk.toolCallId,
         (existing) => ({
           ...stripToolStateProps(existing),
+          ...(chunk.title !== undefined ? { title: chunk.title } : {}),
           input: chunk.input,
           state: "input-available",
         })
@@ -514,12 +760,17 @@ export const reduceUIMessageStream = (
       const updated = updateToolPart(
         settled,
         (part) => part.toolCallId === chunk.toolCallId,
-        (existing) => ({
-          ...stripToolStateProps(existing),
-          errorText: chunk.errorText,
-          input: chunk.input ?? existing.input,
-          state: "output-error",
-        })
+        (existing) => {
+          const approval = getCompletedApproval(existing);
+          return {
+            ...stripToolStateProps(existing),
+            ...(chunk.title !== undefined ? { title: chunk.title } : {}),
+            ...(approval !== undefined ? { approval } : {}),
+            errorText: chunk.errorText,
+            input: chunk.input ?? existing.input,
+            state: "output-error",
+          };
+        }
       );
 
       if (updated.found) {
@@ -579,16 +830,22 @@ export const reduceUIMessageStream = (
           (chunk.toolCallId !== undefined &&
             part.toolCallId === chunk.toolCallId) ||
           (part.approval !== undefined && part.approval.id === chunk.approvalId),
-        (existing) => ({
-          ...stripToolStateProps(existing),
-          approval: {
-            approved: chunk.approved,
-            id: chunk.approvalId,
-            ...(chunk.reason !== undefined ? { reason: chunk.reason } : {}),
-          },
-          input: existing.input,
-          state: "approval-responded",
-        })
+        (existing) => {
+          const prevRequestReason = existing.approval?.requestReason;
+          return {
+            ...stripToolStateProps(existing),
+            approval: {
+              approved: chunk.approved,
+              id: chunk.approvalId,
+              ...(chunk.reason !== undefined ? { reason: chunk.reason } : {}),
+              ...(prevRequestReason !== undefined
+                ? { requestReason: prevRequestReason }
+                : {}),
+            },
+            input: existing.input,
+            state: "approval-responded",
+          };
+        }
       );
 
       return {
@@ -598,15 +855,23 @@ export const reduceUIMessageStream = (
     }
 
     case "tool-output-available": {
+      if (chunk.preliminary === true) {
+        return state;
+      }
+
       const updated = updateToolPart(
         parts,
         (part) => part.toolCallId === chunk.toolCallId,
-        (existing) => ({
-          ...stripToolStateProps(existing),
-          input: existing.input,
-          output: chunk.output,
-          state: "output-available",
-        })
+        (existing) => {
+          const approval = getCompletedApproval(existing);
+          return {
+            ...stripToolStateProps(existing),
+            ...(approval !== undefined ? { approval } : {}),
+            input: existing.input,
+            output: chunk.output,
+            state: "output-available",
+          };
+        }
       );
 
       return {
@@ -620,12 +885,16 @@ export const reduceUIMessageStream = (
       const updated = updateToolPart(
         parts,
         (part) => part.toolCallId === chunk.toolCallId,
-        (existing) => ({
-          ...stripToolStateProps(existing),
-          errorText: chunk.errorText,
-          input: existing.input,
-          state: "output-error",
-        })
+        (existing) => {
+          const approval = getCompletedApproval(existing);
+          return {
+            ...stripToolStateProps(existing),
+            ...(approval !== undefined ? { approval } : {}),
+            errorText: chunk.errorText,
+            input: existing.input,
+            state: "output-error",
+          };
+        }
       );
 
       return {
@@ -639,11 +908,15 @@ export const reduceUIMessageStream = (
       const updated = updateToolPart(
         parts,
         (part) => part.toolCallId === chunk.toolCallId,
-        (existing) => ({
-          ...stripToolStateProps(existing),
-          input: existing.input,
-          state: "output-denied",
-        })
+        (existing) => {
+          const approval = getCompletedApproval(existing);
+          return {
+            ...stripToolStateProps(existing),
+            ...(approval !== undefined ? { approval } : {}),
+            input: existing.input,
+            state: "output-denied",
+          };
+        }
       );
 
       return {
@@ -676,7 +949,13 @@ export const reduceUIMessageStream = (
       return {
         ...state,
         error: chunk.errorText,
-        message: { ...state.message, parts: settleOpenStreamParts(parts) },
+        message: {
+          ...state.message,
+          parts: settleInterruptedParts(
+            parts,
+            chunk.errorText || "Stream interrupted by error."
+          ),
+        },
         status: "error",
       };
     }
@@ -685,8 +964,14 @@ export const reduceUIMessageStream = (
       return {
         ...state,
         error: chunk.reason ?? state.error,
-        message: { ...state.message, parts: settleOpenStreamParts(parts) },
-        status: "ready",
+        message: {
+          ...state.message,
+          parts: settleInterruptedParts(
+            parts,
+            chunk.reason ?? "Stream aborted."
+          ),
+        },
+        status: state.status === "error" ? "error" : "ready",
       };
     }
 
@@ -701,8 +986,12 @@ export const reduceUIMessageStream = (
             : {}),
           parts: settleOpenStreamParts(parts),
         },
-        status: "ready",
+        status: state.status === "error" ? "error" : "ready",
       };
+    }
+
+    default: {
+      return state;
     }
   }
 };

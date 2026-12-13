@@ -1,5 +1,5 @@
 import {
-  getDefaultModelForProvider,
+  getDefaultModelForProviderFromCatalog,
   resolveIntelligenceForModel,
 } from "./model-catalog";
 import type { IntelligenceLevel } from "./model-catalog-data";
@@ -166,7 +166,18 @@ export const resolveConfiguredProvider = (
     providerId: AiProviderId,
     apiKey: string
   ): ResolveConfiguredProviderResult => {
-    const modelId = input.modelId ?? getDefaultModelForProvider(providerId);
+    const modelId =
+      input.modelId?.trim() ||
+      getDefaultModelForProviderFromCatalog(providerId);
+
+    if (!modelId) {
+      return {
+        error: "No model configured for the selected AI provider.",
+        ok: false,
+        status: 400,
+      };
+    }
+
     const intelligence = resolveIntelligenceForModel(
       providerId,
       modelId,

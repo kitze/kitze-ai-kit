@@ -25,6 +25,7 @@ import {
   listConfiguredProviders,
   resolveConfiguredProvider,
   resolveIntelligenceForModel,
+  resolveProviderOptions,
 } from "./index";
 
 describe("curated model catalog", () => {
@@ -244,5 +245,77 @@ describe("listConfiguredProviders & resolveConfiguredProvider", () => {
       ok: false,
       status: 400,
     });
+
+    // Supported provider without a default model returns structured error instead of throwing
+    expect(
+      resolveConfiguredProvider({
+        keys: { cohere: "cohere-key" },
+        providerId: "cohere",
+        providers: ["cohere"],
+      })
+    ).toEqual({
+      error: "No model configured for the selected AI provider.",
+      ok: false,
+      status: 400,
+    });
+    expect(
+      resolveConfiguredProvider({
+        keys: { cohere: "cohere-key" },
+        providers: ["cohere"],
+      })
+    ).toEqual({
+      error: "No model configured for the selected AI provider.",
+      ok: false,
+      status: 400,
+    });
+    expect(
+      resolveConfiguredProvider({
+        keys: { cohere: "cohere-key" },
+        modelId: "command-r-plus",
+        providerId: "cohere",
+        providers: ["cohere"],
+      })
+    ).toMatchObject({
+      ok: true,
+      value: { modelId: "command-r-plus", providerId: "cohere" },
+    });
+  });
+
+  it("advertises only intelligence levels backed by providerOptions and rejects non-integer thinking budgets", () => {
+    for (const [providerId, models] of Object.entries(PROVIDER_MODEL_CATALOG)) {
+      for (const model of models ?? []) {
+        for (const level of model.intelligenceLevels) {
+          if (level === "standard") {
+            continue;
+          }
+          const opts = resolveProviderOptions(providerId, level, {
+            modelId: model.id,
+          });
+          expect(opts, `${providerId}/${model.id}/${level}`).toBeDefined();
+        }
+      }
+    }
+
+    // TypeScript assignability check to JSON-record providerOptions shape
+    type JsonRecord = Record<string, Record<string, unknown>>;
+    const assignable: JsonRecord | undefined = resolveProviderOptions(
+      "openai",
+      "high",
+      { modelId: "gpt-5.4" }
+    );
+    expect(assignable).toBeDefined();
+
+    for (const badBudget of [Number.POSITIVE_INFINITY, Number.NaN, 12.5, 0, -100]) {
+      expect(
+        resolveProviderOptions("anthropic", "high", {
+          thinkingBudgets: { high: badBudget },
+        })
+      ).toBeUndefined();
+      expect(
+        resolveProviderOptions("google", "high", {
+          thinkingBudgets: { high: badBudget },
+        })
+      ).toBeUndefined();
+    }
   });
 });
